@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import json
+import os
 import random
 import socket
 import subprocess
@@ -11,6 +12,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
 from freevpn import server, tester
@@ -73,9 +75,12 @@ class Echo(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        body = self.server.label.encode()
         self.send_response(200)
+        # A proxy can drop the connection after delivering successful headers.
+        self.send_header("Content-Length", str(len(body) + int(self.server.truncate)))
         self.end_headers()
-        self.wfile.write(self.server.label.encode())
+        self.wfile.write(body)
 
 
 class XrayLoopbackTests(unittest.TestCase):
@@ -88,6 +93,7 @@ class XrayLoopbackTests(unittest.TestCase):
             self.skipTest("local xray not installed")
         self.cfg.update(api_port=ports(4), direct_ru=False)
         self.app.api = server.XrayApi(self.cfg, self.app.data_dir / "work")
+        self.exits = {}
         self.a = self.exit("DE", 1)
         self.b = self.exit("JP", 2)
         self.c = self.exit("FR", 3)
@@ -125,6 +131,8 @@ class XrayLoopbackTests(unittest.TestCase):
     def exit(self, country, num):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
         httpd.label = country
+        httpd.truncate = False
+        self.exits[country] = httpd
         thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         thread.start()
         self.addCleanup(httpd.server_close)
@@ -158,6 +166,39 @@ class XrayLoopbackTests(unittest.TestCase):
         self.assertEqual(asyncio.run(self.route(links)), ["DE", "DE", "JP"])
         self.app.api.override(server.outbound_tag(self.b.node))
         self.assertEqual(asyncio.run(self.route(links)), ["JP", "DE", "JP"])
+
+    def test_watchdog_probes_the_selected_exit_despite_local_proxy_exclusions(self):
+        self.cfg["observatory_probe_url"] = "http://local.invalid/"
+        with patch.dict(os.environ, {"NO_PROXY": "*", "no_proxy": "*"}):
+            self.assertTrue(self.app.probe(0))
+
+    def test_watchdog_switches_after_two_incomplete_responses_then_returns(self):
+        self.cfg["observatory_probe_url"] = "http://local.invalid/"
+        self.app.state.data["upstreams"] = [
+            {"node": r.node.to_dict(), "result": r.summary()} for r in (self.a, self.b)
+        ]
+        primary = server.outbound_tag(self.a.node)
+        reserve = server.outbound_tag(self.b.node)
+        self.exits["DE"].truncate = True
+        observed = []
+
+        class Finished(Exception):
+            pass
+
+        def advance(seconds):
+            if seconds == 20:  # Initial delay before the first probe
+                return
+            observed.append(self.app.api.current_override())
+            if len(observed) == 2:
+                self.exits["DE"].truncate = False
+            if len(observed) == 3:
+                raise Finished()
+
+        # Only the clock is simulated. Both probes and overrides go through Xray.
+        with patch("freevpn.app.time") as clock, self.assertRaises(Finished):
+            clock.sleep.side_effect = advance
+            self.app.watchdog()
+        self.assertEqual(observed, [primary, reserve, primary])
 
     def test_live_update_retires_stale_country_and_does_not_redirect_it_elsewhere(self):
         stale = self.app.subscription_links()[2]

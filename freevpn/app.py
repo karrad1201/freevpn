@@ -242,9 +242,12 @@ class App:
         """One real request through upstream #slot via its dedicated local socks inbound."""
         url = self.cfg["observatory_probe_url"]
         port = server.probe_port(self.cfg, slot)
-        p = subprocess.run(["curl", "-s", "-o", "/dev/null", "-m", "10", "-w", "%{http_code}",
-                            "-x", f"socks5h://127.0.0.1:{port}", url], capture_output=True, text=True)
-        return p.stdout.strip() in ("200", "204")
+        # Ignore local curl defaults and NO_PROXY. A successful header is insufficient
+        # if the exit drops the response before the transfer finishes.
+        p = subprocess.run(["curl", "-q", "--noproxy", "", "-s", "-o", "/dev/null", "-m", "10",
+                            "-w", "%{http_code}", "-x", f"socks5h://127.0.0.1:{port}", url],
+                           capture_output=True, text=True)
+        return p.returncode == 0 and p.stdout.strip() in ("200", "204")
 
     def watchdog(self) -> None:
         """Every 30s probe each upstream; keep the balancer pinned to the best-ranked healthy one.
