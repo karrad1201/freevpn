@@ -22,7 +22,8 @@ from tests.test_catalog import make_app, result
 
 def ports(count):
     for _ in range(50):
-        base = random.randrange(25000, 54000)
+        # Stay below the usual Linux ephemeral range used by the local clients.
+        base = random.randrange(25000, 32768 - count + 1)
         with contextlib.ExitStack() as stack:
             try:
                 for port in range(base, base + count):
@@ -91,16 +92,18 @@ class XrayLoopbackTests(unittest.TestCase):
         self.cfg = self.app.cfg
         if not Path(self.cfg.xray_bin).is_file():
             self.skipTest("local xray not installed")
-        self.cfg.update(api_port=ports(4), direct_ru=False)
-        self.app.api = server.XrayApi(self.cfg, self.app.data_dir / "work")
         self.exits = {}
         self.a = self.exit("DE", 1)
         self.b = self.exit("JP", 2)
         self.c = self.exit("FR", 3)
+        # Allocate the API, all health probes and VLESS as a single range.
+        # Two independent lookups can return the same port before Xray starts.
+        self.cfg.update(api_port=ports(self.cfg["slots"] + 2), direct_ru=False)
+        self.listen = self.cfg["api_port"] + self.cfg["slots"] + 1
+        self.app.api = server.XrayApi(self.cfg, self.app.data_dir / "work")
         self.app.state.data["manual"] = self.app.select_manual([self.a, self.b])
         self.app.write_server_config([self.a.node, self.b.node])
         self.config = json.loads(self.app.server_json.read_text())
-        self.listen = ports(1)
         # Isolate routing from TLS and the VPS's nginx. Use the actual VLESS credential
         # and a loopback-only inbound, leaving the generated routing and API intact.
         self.config["inbounds"] = [i for i in self.config["inbounds"] if i["tag"].startswith("probe-")]
@@ -111,17 +114,21 @@ class XrayLoopbackTests(unittest.TestCase):
         self.config.pop("dns")
         self.config["observatory"]["probeUrl"] = "http://local.invalid/"
         self.app.server_json.write_text(json.dumps(self.config))
-        self.proc = subprocess.Popen([self.cfg.xray_bin, "run", "-c", str(self.app.server_json)],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log_path = self.app.data_dir / "loopback.log"
+        with log_path.open("wb") as stream:
+            self.proc = subprocess.Popen([self.cfg.xray_bin, "run", "-c", str(self.app.server_json)],
+                                         stdout=stream, stderr=subprocess.STDOUT)
         self.addCleanup(self.stop)
         for _ in range(100):
             if self.proc.poll() is not None:
-                self.fail("loopback server exited")
+                self.fail("loopback server exited: " + log_path.read_text(errors="replace")[-800:])
             try:
                 with socket.create_connection(("127.0.0.1", self.cfg["api_port"]), timeout=0.1):
                     break
             except OSError:
                 time.sleep(0.03)
+        else:
+            self.fail("loopback server did not start: " + log_path.read_text(errors="replace")[-800:])
         self.app.api.override(server.outbound_tag(self.a.node))
 
     def stop(self):
