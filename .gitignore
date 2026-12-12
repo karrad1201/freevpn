@@ -1,0 +1,19 @@
+# Runtime data includes private keys, credentials, downloaded configs and reports.
+/data/
+/bin
+*.log
+*.tmp
+*.pem
+*.key
+.env
+.env.*
+settings.json
+server.json
+state.json
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+.vscode/
+.idea/
