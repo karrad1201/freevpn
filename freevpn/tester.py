@@ -394,16 +394,9 @@ async def find_best(nodes: list[Node], cfg, workdir: Path, priority_keys: list[s
             await asyncio.gather(*(stage_b(r, tester.ports[r.node.key]) for r in finalists))
         finally:
             await tester.stop()
-    # Stage A can take several minutes. Before publishing, verify that each proposed
-    # exit still answers from the same IP, including nodes outside the speed shortlist.
-    traces = [t for t in cfg["targets"] if t.get("trace")]
-    if traces and cfg["manual_slots"]:
-        recheck_cfg = {**cfg, "targets": traces}
-
-        async def confirm(r: Result, port: int):
-            async with sem:
-                r.error = await check_targets(r, port, recheck_cfg)
-
+    # Stage A can take several minutes. Recheck all targets on survivors before
+    # publication. A working trace alone does not guarantee that video still works.
+    if cfg["manual_slots"] and any(t.get("trace") for t in cfg["targets"]):
         candidates = [r for r in passed if not r.error]
         for start in range(0, len(candidates), batch_size):
             batch = candidates[start:start + batch_size]
@@ -413,7 +406,7 @@ async def find_best(nodes: list[Node], cfg, workdir: Path, priority_keys: list[s
                 for r in batch:
                     if r.node.key not in tester.ports:
                         r.error = "recheck rejected"
-                await asyncio.gather(*(confirm(r, tester.ports[r.node.key]) for r in batch if not r.error))
+                await asyncio.gather(*(stage_a(r, tester.ports[r.node.key]) for r in batch if not r.error))
             finally:
                 await tester.stop()
     stats["confirmed_exits"] = len({r.exit_ip for r in passed if r.exit_ip and not r.error})

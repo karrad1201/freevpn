@@ -68,7 +68,7 @@ DEFAULTS: dict = {
     "slots": 3,                   # upstreams loaded into the server balancer (best + failover)
     "manual_slots": 48,           # distinct verified exit IPs in the subscription (0 = automatic only)
     "switch_threshold": 0.25,     # keep the current best unless the new one is >25% better
-    "sticky": True,               # pin the best upstream (stable exit IP) instead of pure leastPing
+    "sticky": True,               # pin the best upstream and preserve healthy manual exits per country
     "tester_base_port": 21000,
 
     # --- server routing

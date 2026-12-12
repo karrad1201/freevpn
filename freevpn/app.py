@@ -177,11 +177,16 @@ class App:
             seen.add(ip)
             groups.setdefault(cc, []).append(r)
 
+        previous = {(m["result"]["country"], m["result"]["exit_ip"]): m["number"]
+                    for m in self.state.data["manual"]}
+        if self.cfg["sticky"]:
+            # Keep healthy exits within each country's quota. A change in the speed
+            # ranking should not change an explicitly selected IP every ten minutes.
+            for group in groups.values():
+                group.sort(key=lambda r: previous.get((r.country, r.exit_ip), float("inf")))
         # Select one per country before offering seconds, and so on.
         chosen = sorted(((i, r) for group in groups.values() for i, r in enumerate(group)),
                         key=lambda pair: pair[0])[:limit]
-        previous = {(m["result"]["country"], m["result"]["exit_ip"]): m["number"]
-                    for m in self.state.data["manual"]}
         slots = self.state.data["country_slots"]
         used = {(r.country, previous[r.country, r.exit_ip]) for _, r in chosen
                 if (r.country, r.exit_ip) in previous}

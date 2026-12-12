@@ -90,6 +90,31 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(set(urlsplit(link).username for link in links)), 49)
         self.assertEqual(len(set(unquote(urlsplit(link).fragment) for link in links)), len(links))
 
+    def test_healthy_manual_exits_survive_faster_newcomers_with_a_full_catalog(self):
+        self.app.cfg["manual_slots"] = 3
+        old = [result(1, "DE"), result(2, "DE"), result(3, "JP")]
+        current = self.app.select_manual(old)
+        self.app.state.data["manual"] = current
+        newer = [result(4, "DE", ms=20), result(5, "JP", ms=20)]
+        refreshed = self.app.select_manual(newer + old[::-1])
+        self.assertEqual(refreshed, current)
+
+        # A failed exit is replaced in the same slot. A newly available country
+        # still gets a turn before any country receives a second slot.
+        old[0].error = "timeout"
+        replaced = self.app.select_manual(newer + old)
+        self.assertEqual(replaced[0]["result"]["exit_ip"], newer[0].exit_ip)
+        self.assertEqual(replaced[0]["route"], current[0]["route"])
+        self.assertEqual(replaced[1:], current[1:])
+        expanded = self.app.select_manual(newer + old + [result(6, "FI")])
+        self.assertEqual([m["result"]["country"] for m in expanded], ["DE", "FI", "JP"])
+
+    def test_sticky_disabled_selects_the_fastest_valid_exit_for_a_country(self):
+        self.app.cfg.update(manual_slots=1, sticky=False)
+        old, fast = result(1, "GB"), result(2, "GB", ms=20)
+        self.app.state.data["manual"] = self.app.select_manual([old])
+        self.assertEqual(self.app.select_manual([fast, old])[0]["result"]["exit_ip"], fast.exit_ip)
+
     def test_pinned_outbound_survives_state_roundtrip(self):
         node = parse_link("trojan://demo@node.example.net:443?allowInsecure=1")
         node.pin_cert("ab" * 32)

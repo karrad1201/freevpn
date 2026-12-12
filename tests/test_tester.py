@@ -152,3 +152,36 @@ class SamplingTests(unittest.TestCase):
             self.assertEqual([r.country for r in tested if not r.error], ["IT"])
             self.assertEqual([r.country for r in final], ["IT"])
             self.assertEqual(stats["confirmed_exits"], 1)
+
+    def test_recheck_drops_an_exit_that_only_passes_the_trace_endpoint(self):
+        node = result(1, "GB")
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Settings(Path(d))
+            cfg.update(max_candidates=1, finalists=0, targets=[
+                {"url": "https://trace.invalid", "name": "trace", "trace": True},
+                {"url": "https://video.invalid", "name": "video", "ok": [204]},
+            ])
+
+            async def alive(*args):
+                return [node]
+
+            async def start(instance, nodes):
+                instance.ports = {node.node.key: 1}
+                return nodes
+
+            checks = 0
+
+            async def fetch(port, url, *args, **kwargs):
+                nonlocal checks
+                if url == "https://trace.invalid":
+                    return tester.Fetch(True, 200, 0.1, body="ip=8.8.4.1\nloc=GB\n")
+                checks += 1
+                return tester.Fetch(True, 204 if checks == 1 else 503, 0.2)
+
+            with patch("freevpn.tester.tcp_filter", alive), patch.object(tester.TesterXray, "start", start), \
+                    patch("freevpn.tester.curl", fetch):
+                _, tested, stats = asyncio.run(tester.find_best(
+                    [node.node], cfg, Path(d), [node.node.key], lambda _: 0.2))
+            self.assertEqual(stats["stage_a_passed"], 1)
+            self.assertEqual(tested[0].error, "video: 503")
+            self.assertEqual(stats["confirmed_exits"], 0)
